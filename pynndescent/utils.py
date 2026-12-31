@@ -33,6 +33,19 @@ def _check_count(name, value, minimum=1):
     return int(value)
 
 
+@_nb_intrinsic(prefer_literal=True)
+def built_in_distance(typingctx, module, name):
+    """The distance called ``name`` in ``module``, looked up at compile time."""
+    dist = numba.typeof(getattr(sys.modules[module.literal_value], name.literal_value))
+    return dist(module, name), lambda context, builder, sig, args: context.get_dummy_value()
+
+
+def is_built_in_distance(dist, module):
+    """Whether compiled code can get ``dist`` by its name (see built_in_distance)."""
+    name = getattr(dist, "__name__", "")
+    return not numba.config.DISABLE_JIT and getattr(module, name, None) is dist
+
+
 @_nb_intrinsic
 def int32_bits_as_float32(typingctx, x):
     """Store an integer vertex id in a float32 slot without changing its bits."""

@@ -3,6 +3,8 @@
 #
 # License: BSD 3 clause
 from __future__ import print_function
+import functools
+
 import numpy as np
 import numba
 
@@ -17,9 +19,12 @@ from pynndescent.utils import (
     sparse_generate_graph_update_array,
     apply_graph_update_array,
     vertex_owner,
+    built_in_distance,
+    is_built_in_distance,
     EMPTY_GRAPH,
 )
 
+import pynndescent.sparse as sparse
 from pynndescent.sparse import sparse_euclidean
 
 
@@ -224,6 +229,7 @@ def nn_descent_internal(
     data,
     n_neighbors,
     rng_state,
+    n_threads,
     max_candidates=50,
     dist=sparse_euclidean,
     n_iters=10,
@@ -233,7 +239,6 @@ def nn_descent_internal(
     n_vertices = indptr.shape[0] - 1
     block_size = 16384
     n_blocks = n_vertices // block_size
-    n_threads = numba.get_num_threads()
 
     # Pre-allocate update arrays
     max_updates_per_thread = (
@@ -293,14 +298,26 @@ def nn_descent(
     low_memory=False,
     verbose=False,
 ):
+    return nn_descent_with_threads(
+        inds, indptr, data, n_neighbors, rng_state, max_candidates, dist, n_iters,
+        delta, init_graph, rp_tree_init, leaf_array, low_memory, verbose,
+        numba.get_num_threads(),
+    )
 
+
+# numba.get_num_threads() inside a function keeps it out of the on-disk cache.
+@numba.njit()
+def nn_descent_with_threads(
+    inds, indptr, data, n_neighbors, rng_state, max_candidates, dist, n_iters, delta,
+    init_graph, rp_tree_init, leaf_array, low_memory, verbose, n_threads,
+):
     n_samples = indptr.shape[0] - 1
 
     if init_graph[0].shape[0] == 1:  # EMPTY_GRAPH
         current_graph = make_heap(n_samples, n_neighbors)
 
         if rp_tree_init:
-            init_rp_tree(inds, indptr, data, dist, current_graph, leaf_array, n_threads=numba.get_num_threads())
+            init_rp_tree(inds, indptr, data, dist, current_graph, leaf_array, n_threads=n_threads)
 
         # A singleton has no non-self candidates. The public graph adds self.
         if n_samples > 1:
@@ -319,6 +336,7 @@ def nn_descent(
         data,
         n_neighbors,
         rng_state,
+        n_threads,
         max_candidates=max_candidates,
         dist=dist,
         n_iters=n_iters,
@@ -327,3 +345,37 @@ def nn_descent(
     )
 
     return deheap_sort(current_graph[0], current_graph[1])
+
+
+# As pynndescent_.cached_nn_descent, for sparse data.
+@functools.lru_cache(maxsize=None)
+def cached_nn_descent(dist_name):
+    def nn_descent_fixed_distance(
+        inds, indptr, data, n_neighbors, rng_state, max_candidates, n_iters, delta,
+        init_graph, rp_tree_init, leaf_array, low_memory, verbose, n_threads,
+    ):
+        return nn_descent_with_threads(
+            inds, indptr, data, n_neighbors, rng_state, max_candidates,
+            built_in_distance("pynndescent.sparse", dist_name), n_iters, delta,
+            init_graph, rp_tree_init, leaf_array, low_memory, verbose, n_threads,
+        )
+
+    nn_descent_fixed_distance.__qualname__ = f"nn_descent_{dist_name}"
+    return numba.njit(cache=True)(nn_descent_fixed_distance)
+
+
+def run_nn_descent(
+    inds, indptr, data, n_neighbors, rng_state, max_candidates, dist, n_iters, delta,
+    init_graph, rp_tree_init, leaf_array, low_memory, verbose,
+):
+    """NN-descent, reusing the compiled build from disk for built-in distances."""
+    if not is_built_in_distance(dist, sparse):
+        return nn_descent(
+            inds, indptr, data, n_neighbors, rng_state, max_candidates, dist, n_iters,
+            delta, init_graph, rp_tree_init, leaf_array, low_memory, verbose,
+        )
+    return cached_nn_descent(dist.__name__)(
+        inds, indptr, data, n_neighbors, rng_state, max_candidates, n_iters, delta,
+        init_graph, rp_tree_init, leaf_array, low_memory, verbose,
+        numba.get_num_threads(),
+    )

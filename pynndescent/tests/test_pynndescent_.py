@@ -1753,12 +1753,52 @@ def test_dense_build_is_reused_from_disk_cache():
 @pytest.mark.skipif(
     "NUMBA_DISABLE_JIT" in os.environ, reason="Caching needs Numba compilation"
 )
-def test_each_distance_has_its_own_cache_files():
-    from pynndescent.pynndescent_ import cached_nn_descent
+@pytest.mark.parametrize("prefix", ["", "sparse_"])
+def test_each_distance_has_its_own_cache_files(prefix):
+    from pynndescent import pynndescent_, sparse_nndescent
 
+    module = sparse_nndescent if prefix else pynndescent_
     # Sharing them, two processes saving different distances at once can swap them.
-    manhattan, chebyshev = cached_nn_descent("manhattan"), cached_nn_descent("chebyshev")
+    manhattan = module.cached_nn_descent(prefix + "manhattan")
+    chebyshev = module.cached_nn_descent(prefix + "chebyshev")
     assert manhattan._cache._impl.filename_base != chebyshev._cache._impl.filename_base
+
+
+SPARSE_CACHE_HITS_IN_FRESH_PROCESS = """
+import scipy.sparse
+from pynndescent import NNDescent, sparse_nndescent
+
+data = scipy.sparse.random(300, 50, density=0.2, format="csr", dtype="float32", random_state=0)
+index = NNDescent(data, metric="cosine", n_neighbors=10, random_state=42)
+build = sparse_nndescent.cached_nn_descent("sparse_alternative_cosine")
+print("RESULT", sparse_nndescent.__file__, sum(build.stats.cache_hits.values()))
+print("GRAPH", index._neighbor_graph[1].tobytes().hex())
+"""
+
+
+@pytest.mark.skipif(
+    "NUMBA_DISABLE_JIT" in os.environ, reason="Caching needs Numba compilation"
+)
+def test_sparse_build_is_reused_from_disk_cache():
+    from pynndescent import sparse_nndescent
+
+    data = scipy.sparse.random(
+        300, 50, density=0.2, format="csr", dtype="float32", random_state=0
+    )
+    index = NNDescent(data, metric="cosine", n_neighbors=10, random_state=42)
+
+    checkout = str(pathlib.Path(sparse_nndescent.__file__).parents[1])
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([checkout, os.environ.get("PYTHONPATH", "")])}
+    output = subprocess.run(
+        [sys.executable, "-c", SPARSE_CACHE_HITS_IN_FRESH_PROCESS],
+        env=env, capture_output=True, text=True, check=True,
+    ).stdout.splitlines()
+    results = dict(line.split(" ", 1) for line in output if line.startswith(("RESULT ", "GRAPH ")))
+    child_module, cache_hits = results["RESULT"].rsplit(" ", 1)
+
+    assert child_module == sparse_nndescent.__file__
+    assert int(cache_hits) > 0
+    assert results["GRAPH"] == index._neighbor_graph[1].tobytes().hex()
 
 
 def test_custom_metric_named_like_a_built_in_is_used():

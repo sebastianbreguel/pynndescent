@@ -63,6 +63,8 @@ from pynndescent.utils import (
     initalize_heap_from_graph_indices,
     initalize_heap_from_graph_indices_and_distances,
     sparse_initalize_heap_from_graph_indices,
+    built_in_distance,
+    is_built_in_distance,
     EMPTY_GRAPH,
     CANDIDATE_CAP_MULTIPLIER,
 )
@@ -668,13 +670,6 @@ def nn_descent_with_threads(
     return deheap_sort(current_graph[0], current_graph[1])
 
 
-@numba.extending.intrinsic(prefer_literal=True)
-def _built_in_distance(typingctx, name):
-    """The function called ``name`` in distances.py, looked up at compile time."""
-    dist = numba.typeof(getattr(pynnd_dist, name.literal_value))
-    return dist(name), lambda context, builder, sig, args: context.get_dummy_value()
-
-
 # Same reason as diversify_squared_euclidean: a fixed distance lets numba cache it.
 # The distance is given by name because numba also stores the closure variables in
 # the cache key, and the distance function itself differs between processes.
@@ -686,9 +681,10 @@ def cached_nn_descent(dist_name):
         propagation_width,
     ):
         return nn_descent_with_threads(
-            data, n_neighbors, rng_state, max_candidates, _built_in_distance(dist_name),
-            n_iters, delta, init_graph, rp_tree_init, leaf_array, low_memory, verbose,
-            kernel, n_threads, propagation_width,
+            data, n_neighbors, rng_state, max_candidates,
+            built_in_distance("pynndescent.distances", dist_name), n_iters, delta,
+            init_graph, rp_tree_init, leaf_array, low_memory, verbose, kernel,
+            n_threads, propagation_width,
         )
 
     # Numba names the cache files after the function. With one name for all distances,
@@ -732,9 +728,7 @@ def run_nn_descent(
             leaf_array, numba.get_num_threads(), verbose=verbose, codes=codes,
             propagation_width=propagation_width, leaders=leaders, quantized=quantized,
         )
-    dist_name = getattr(dist, "__name__", "")
-    is_built_in = getattr(pynnd_dist, dist_name, None) is dist
-    if numba.config.DISABLE_JIT or not is_built_in:
+    if not is_built_in_distance(dist, pynnd_dist):
         return nn_descent(
             data, n_neighbors, rng_state, max_candidates, dist, n_iters, delta,
             init_graph, rp_tree_init, leaf_array, low_memory, verbose, kernel,
@@ -744,7 +738,7 @@ def run_nn_descent(
     # copy that is loaded first. Load the one a fresh compile calls, as the two can
     # round differently.
     dist(data[0], data[0])
-    return cached_nn_descent(dist_name)(
+    return cached_nn_descent(dist.__name__)(
         data, n_neighbors, rng_state, max_candidates, n_iters, delta, init_graph,
         rp_tree_init, leaf_array, low_memory, verbose, kernel, numba.get_num_threads(),
         propagation_width,
@@ -1716,7 +1710,7 @@ class NNDescent:
             if verbose:
                 print(ts(), "metric NN descent for", str(n_iters), "iterations")
 
-            self._neighbor_graph = sparse_nnd.nn_descent(
+            self._neighbor_graph = sparse_nnd.run_nn_descent(
                 self._raw_data.indices,
                 self._raw_data.indptr,
                 self._raw_data.data,

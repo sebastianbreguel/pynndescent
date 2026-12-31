@@ -1472,7 +1472,7 @@ def test_nn_descent_internal_improves_graph_toward_exact():
 		spdist.sparse_euclidean, rng_state)
 	before = np.sort(graph[1], axis=1).sum()
 	result = sparse_nnd.nn_descent_internal(
-		graph, m.indices, m.indptr, m.data, k, rng_state,
+		graph, m.indices, m.indptr, m.data, k, rng_state, 2,
 		max_candidates=20, dist=spdist.sparse_euclidean, n_iters=5, delta=0.0)
 	assert result is None
 	after = np.sort(graph[1], axis=1).sum()
